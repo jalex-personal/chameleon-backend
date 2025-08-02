@@ -15,50 +15,64 @@ import io.ktor.server.websocket.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.serialization.json.Json
+import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 
 class ChameleonGameServer {
+    private val logger = LoggerFactory.getLogger(ChameleonGameServer::class.java)
     private val gameEngine = GameEngine()
     private val connections = ConcurrentHashMap<String, DefaultWebSocketSession>()
     private val playerSessions = ConcurrentHashMap<String, String>() // sessionId to playerId
     
     suspend fun handleWebSocketConnection(session: DefaultWebSocketSession) {
         val sessionId = generateSessionId()
+        logger.info("New WebSocket connection established: sessionId=$sessionId")
         
         try {
             for (frame in session.incoming) {
                 if (frame is Frame.Text) {
-                    val message = Json.decodeFromString<NetworkMessage>(frame.readText())
-                    handleMessage(sessionId, session, message)
+                    val messageText = frame.readText()
+                    logger.debug("Received message from $sessionId: $messageText")
+                    try {
+                        val message = Json.decodeFromString<NetworkMessage>(messageText)
+                        handleMessage(sessionId, session, message)
+                    } catch (e: Exception) {
+                        logger.error("Failed to parse message from $sessionId: $messageText", e)
+                    }
                 }
             }
         } catch (e: ClosedReceiveChannelException) {
-            // Connection closed
+            logger.info("WebSocket connection closed normally: sessionId=$sessionId")
         } catch (e: Exception) {
-            // Handle other exceptions
+            logger.error("WebSocket connection error for sessionId=$sessionId", e)
         } finally {
             handlePlayerDisconnection(sessionId)
         }
     }
     
     private suspend fun handleMessage(sessionId: String, session: DefaultWebSocketSession, message: NetworkMessage) {
+        logger.debug("Handling message type ${message::class.simpleName} from sessionId=$sessionId")
         when (message) {
             is NetworkMessage.JoinGameRequest -> {
+                logger.info("Player join request: sessionId=$sessionId, playerName=${message.playerName}")
                 handleJoinGame(sessionId, session, message.playerName)
             }
             is NetworkMessage.PlayerAction -> {
+                logger.info("Player action: ${message.action} from playerId=${message.playerId}")
                 handlePlayerAction(message)
             }
             else -> {
-                // Handle other message types
+                logger.warn("Unhandled message type: ${message::class.simpleName} from sessionId=$sessionId")
             }
         }
     }
     
     private suspend fun handleJoinGame(sessionId: String, session: DefaultWebSocketSession, playerName: String) {
         val currentPlayers = gameEngine.gameState.players
+        logger.info("Join game request: playerName=$playerName, currentPlayers=${currentPlayers.size}")
         
         if (currentPlayers.size >= 8) {
+            logger.warn("Game is full, rejecting player: $playerName")
             session.send(Frame.Text(Json.encodeToString(NetworkMessage.serializer(), 
                 NetworkMessage.JoinGameResponse(false, null, "Game is full"))))
             return
@@ -73,6 +87,8 @@ class ChameleonGameServer {
         // Add player to game - need to update the game engine's internal state
         val updatedPlayers = currentPlayers + newPlayer
         gameEngine.updatePlayers(updatedPlayers)
+        
+        logger.info("Player joined successfully: playerId=$playerId, playerName=$playerName, totalPlayers=${updatedPlayers.size}")
         
         // Send success response
         session.send(Frame.Text(Json.encodeToString(NetworkMessage.serializer(),
@@ -107,6 +123,9 @@ class ChameleonGameServer {
     private suspend fun handlePlayerDisconnection(sessionId: String) {
         val playerId = playerSessions[sessionId]
         if (playerId != null) {
+            val playerName = gameEngine.gameState.players.find { it.id == playerId }?.name ?: "Unknown"
+            logger.info("Player disconnected: sessionId=$sessionId, playerId=$playerId, playerName=$playerName")
+            
             connections.remove(sessionId)
             playerSessions.remove(sessionId)
             
@@ -114,11 +133,14 @@ class ChameleonGameServer {
             val updatedPlayers = gameEngine.gameState.players.filter { it.id != playerId }
             gameEngine.updatePlayers(updatedPlayers)
             
+            logger.info("Player removed from game: playerId=$playerId, remainingPlayers=${updatedPlayers.size}")
+            
             // Broadcast player left message
-            broadcastMessage(NetworkMessage.PlayerLeft(playerId, 
-                gameEngine.gameState.players.find { it.id == playerId }?.name ?: "Unknown"))
+            broadcastMessage(NetworkMessage.PlayerLeft(playerId, playerName))
             
             broadcastGameState(gameEngine.gameState)
+        } else {
+            logger.debug("Session disconnected with no associated player: sessionId=$sessionId")
         }
     }
     
@@ -128,11 +150,13 @@ class ChameleonGameServer {
     
     private suspend fun broadcastMessage(message: NetworkMessage) {
         val messageText = Json.encodeToString(NetworkMessage.serializer(), message)
+        logger.debug("Broadcasting message to ${connections.size} connections: ${message::class.simpleName}")
+        
         connections.values.forEach { session ->
             try {
                 session.send(Frame.Text(messageText))
             } catch (e: Exception) {
-                // Handle send failure
+                logger.error("Failed to send message to session", e)
             }
         }
     }
@@ -145,7 +169,10 @@ class ChameleonGameServer {
 }
 
 fun main() {
+    val logger = LoggerFactory.getLogger("ChameleonBackend")
     val gameServer = ChameleonGameServer()
+    
+    logger.info("Starting Chameleon Game Server...")
     
     embeddedServer(Netty, host = "0.0.0.0", port = 8080) {
         install(WebSockets) {
@@ -169,5 +196,5 @@ fun main() {
         }
     }.start(wait = true)
     
-    println("Chameleon Game Server started on port 8080")
+    logger.info("Chameleon Game Server started successfully on 0.0.0.0:8080")
 }

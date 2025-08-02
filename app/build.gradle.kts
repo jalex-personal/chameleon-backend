@@ -36,6 +36,8 @@ dependencies {
     implementation("io.ktor:ktor-server-content-negotiation:2.3.5")
     implementation("io.ktor:ktor-server-netty:2.3.5")
     implementation("io.ktor:ktor-serialization-kotlinx-json:2.3.5")
+    // Logging dependencies
+    implementation("ch.qos.logback:logback-classic:1.4.11")
     
     // Kotlinx serialization and coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0")
